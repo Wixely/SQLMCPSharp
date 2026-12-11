@@ -1,5 +1,6 @@
 using System.Data;
 using System.Data.Common;
+using System.Text.Json;
 using SQLMCPSharp.Configuration;
 
 namespace SQLMCPSharp.Services;
@@ -153,8 +154,35 @@ public static class SqlRunner
         {
             var p = cmd.CreateParameter();
             p.ParameterName = name;
-            p.Value = value ?? DBNull.Value;
+            p.Value = ToDbValue(value) ?? DBNull.Value;
             cmd.Parameters.Add(p);
+        }
+    }
+
+    /// <summary>
+    /// Unwraps a parameter value as the MCP SDK delivers it. An <c>object</c>-typed tool argument
+    /// arrives as a <see cref="JsonElement"/>, which no ADO.NET provider can bind, so every
+    /// <c>*_query_with_params</c> call failed before this - whatever the value.
+    /// </summary>
+    internal static object? ToDbValue(object? value)
+    {
+        if (value is not JsonElement element) return value;
+
+        switch (element.ValueKind)
+        {
+            case JsonValueKind.String: return element.GetString();
+            case JsonValueKind.True: return true;
+            case JsonValueKind.False: return false;
+            case JsonValueKind.Null:
+            case JsonValueKind.Undefined: return null;
+            case JsonValueKind.Number:
+                if (element.TryGetInt64(out long whole)) return whole;
+                if (element.TryGetDecimal(out decimal exact)) return exact;
+                return element.GetDouble();
+            default:
+                // An object or array has no column type to bind to; pass its JSON text, which is
+                // what a JSON column or a string comparison would want.
+                return element.GetRawText();
         }
     }
 

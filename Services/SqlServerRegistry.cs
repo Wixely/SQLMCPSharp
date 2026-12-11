@@ -1,4 +1,5 @@
 using System.Data.Common;
+using DnaX.MCPFab;
 using Microsoft.Data.Sqlite;
 using Microsoft.Data.SqlClient;
 using Microsoft.Extensions.Options;
@@ -10,59 +11,59 @@ namespace SQLMCPSharp.Services;
 
 /// <summary>
 /// One <see cref="SqlServerRegistry"/> owns every configured SQL connection across every engine.
-/// Tools call <see cref="Open"/> with an engine + optional alias to get an open
-/// <see cref="DbConnection"/> they can run commands against. Auto-naming kicks in at construction:
-/// any entry in config that omits its alias gets a stable <c>&lt;engine&gt;-N</c> name so the
-/// agent always has something to refer to. Default-alias resolution falls back to the first
-/// enabled entry per engine.
+/// Tools call <see cref="OpenAsync"/> with an engine + optional alias to get an open
+/// <see cref="DbConnection"/> they can run commands against. Alias generation, collision checks
+/// and default-alias resolution are the shared MCPFab registry, one per engine, so an entry that
+/// omits its alias gets a stable <c>&lt;engine&gt;-N</c> name.
 /// </summary>
 public sealed class SqlServerRegistry
 {
     private readonly SqlOptions _options;
-    private readonly Dictionary<SqlEngine, Dictionary<string, SqlServerEntry>> _byEngine;
-    private readonly Dictionary<SqlEngine, string?> _defaultAlias;
+    private readonly Dictionary<SqlEngine, McpFabTargetRegistry<SqlServerEntry>> _byEngine = new();
+    private readonly Dictionary<SqlEngine, IReadOnlyDictionary<string, SqlServerEntry>> _aliases = new();
 
     public SqlServerRegistry(IOptions<SqlOptions> options)
     {
         _options = options.Value;
 
-        // Build per-engine alias → entry maps once. Mutations to options after this point won't
-        // be reflected; for runtime CRUD we'd add a Reload method later.
-        _byEngine = new Dictionary<SqlEngine, Dictionary<string, SqlServerEntry>>();
-        _defaultAlias = new Dictionary<SqlEngine, string?>();
+        List<string> problems = [.. _options.ApplySupersededKeys()];
         foreach (var (engine, bundle) in EnumerateBundles())
         {
-            var map = new Dictionary<string, SqlServerEntry>(StringComparer.OrdinalIgnoreCase);
-            int idx = 1;
-            foreach (var entry in bundle.Servers)
-            {
-                var alias = string.IsNullOrWhiteSpace(entry.Alias)
-                    ? $"{engine.ToString().ToLowerInvariant()}-{idx}"
-                    : entry.Alias;
-                while (map.ContainsKey(alias)) alias = $"{engine.ToString().ToLowerInvariant()}-{++idx}";
-                // Reflect the resolved alias back onto the entry so list_servers reads it cleanly.
-                entry.Alias = alias;
-                map[alias] = entry;
-                idx++;
-            }
-            _byEngine[engine] = map;
+            var registry = McpFabTargetRegistry<SqlServerEntry>.Create(
+                bundle.Servers,
+                bundle.DefaultAlias,
+                aliasPrefix: engine.ToString().ToLowerInvariant());
 
-            var preferred = bundle.DefaultAlias;
-            _defaultAlias[engine] = !string.IsNullOrWhiteSpace(preferred) && map.ContainsKey(preferred)
-                ? preferred
-                : map.Keys.FirstOrDefault();
+            _byEngine[engine] = registry;
+
+            // Config order, first entry winning a duplicated alias - the registry reports the
+            // duplicate as a problem and resolves to the same entry.
+            var aliases = new Dictionary<string, SqlServerEntry>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in registry.EnabledEntries)
+                aliases.TryAdd(entry.Alias, entry);
+            _aliases[engine] = aliases;
+
+            // Problems only matter for an engine that is switched on; a disabled bundle's entries
+            // are never resolved.
+            if (bundle.Enabled)
+                problems.AddRange(registry.Problems.Select(p => $"{engine}: {p}"));
         }
+
+        ConfigurationProblems = problems;
     }
 
     public SqlOptions Options => _options;
     public bool IsReadOnly => _options.ReadOnly;
-    public bool AllowDangerous => _options.AllowDangerous;
+    public bool AllowDestructive => _options.AllowDestructive;
+
+    /// <summary>Superseded-key notices and registry problems, surfaced in the startup banner.</summary>
+    public IReadOnlyList<string> ConfigurationProblems { get; }
 
     public bool IsEnabled(SqlEngine engine) => BundleFor(engine).Enabled;
 
-    public IReadOnlyDictionary<string, SqlServerEntry> ListAliases(SqlEngine engine) => _byEngine[engine];
+    public IReadOnlyDictionary<string, SqlServerEntry> ListAliases(SqlEngine engine) => _aliases[engine];
 
-    public string? DefaultAlias(SqlEngine engine) => _defaultAlias[engine];
+    public string? DefaultAlias(SqlEngine engine) => _byEngine[engine].Default?.Alias;
 
     /// <summary>Throws if the engine isn't enabled — every per-engine tool calls this first.</summary>
     public void RequireEnabled(SqlEngine engine)
@@ -79,11 +80,11 @@ public sealed class SqlServerRegistry
                 $"Operation '{operation}' is blocked: server is running in read-only mode (Sql:ReadOnly=true).");
     }
 
-    public void RequireDangerous(string operation)
+    public void RequireDestructive(string operation)
     {
-        if (!_options.AllowDangerous)
+        if (!_options.AllowDestructive)
             throw new InvalidOperationException(
-                $"Operation '{operation}' is dangerous (drops / destructive grants) and disabled. Set Sql:AllowDangerous=true to permit it.");
+                $"Operation '{operation}' is destructive (drops / destructive grants) and disabled. Set Sql:AllowDestructive=true to permit it.");
     }
 
     /// <summary>
@@ -108,19 +109,8 @@ public sealed class SqlServerRegistry
 
     public SqlServerEntry ResolveAlias(SqlEngine engine, string? alias)
     {
-        var map = _byEngine[engine];
-        if (map.Count == 0) throw new InvalidOperationException($"No {engine} servers configured.");
-
-        if (!string.IsNullOrWhiteSpace(alias))
-        {
-            if (map.TryGetValue(alias, out var direct)) return direct;
-            throw new InvalidOperationException(
-                $"Unknown {engine} alias '{alias}'. Available: {string.Join(", ", map.Keys)}.");
-        }
-
-        var def = _defaultAlias[engine];
-        if (def is null) throw new InvalidOperationException($"No default alias for {engine}.");
-        return map[def];
+        if (_aliases[engine].Count == 0) throw new InvalidOperationException($"No {engine} servers configured.");
+        return _byEngine[engine].Resolve(alias);
     }
 
     private EngineBundle BundleFor(SqlEngine engine) => engine switch

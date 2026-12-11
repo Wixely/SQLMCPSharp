@@ -1,5 +1,5 @@
 using System.ComponentModel;
-using System.Text.Json;
+using DnaX.MCPFab;
 using Microsoft.Data.SqlClient;
 using ModelContextProtocol.Server;
 using SQLMCPSharp.Services;
@@ -13,16 +13,7 @@ public sealed class MssqlTools
 
     [McpServerTool(Name = "mssql_list_servers"),
      Description("**CALL FIRST** when you don't already know the MSSQL aliases. Returns every configured connection's alias + description + the default alias picked when a tool's `alias` argument is omitted. Each alias is the handle every other mssql_* tool accepts.")]
-    public static string ListServers(SqlServerRegistry reg)
-    {
-        reg.RequireEnabled(SqlEngine.Mssql);
-        var aliases = reg.ListAliases(SqlEngine.Mssql);
-        return JsonSerializer.Serialize(new
-        {
-            defaultAlias = reg.DefaultAlias(SqlEngine.Mssql),
-            servers = aliases.Values.Select(s => new { alias = s.Alias, description = s.Description }),
-        }, JsonOpts.Default);
-    }
+    public static string ListServers(SqlServerRegistry reg) => SqlJson.Servers(reg, SqlEngine.Mssql);
 
     [McpServerTool(Name = "mssql_list_databases"),
      Description("List databases on the MSSQL instance.")]
@@ -33,7 +24,7 @@ public sealed class MssqlTools
     {
         await using var conn = (SqlConnection)await reg.OpenAsync(SqlEngine.Mssql, alias, ct).ConfigureAwait(false);
         var result = await SqlRunner.QueryAsync(conn, "SELECT name, database_id, create_date, state_desc, recovery_model_desc FROM sys.databases ORDER BY name", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, count = result.RowCount, databases = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("count", result.RowCount).Set("databases", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "mssql_list_tables"),
@@ -55,7 +46,7 @@ LEFT JOIN sys.partitions p ON p.object_id = t.object_id AND p.index_id IN (0,1)
 GROUP BY s.name, t.name, t.create_date, t.modify_date
 ORDER BY s.name, t.name";
         var result = await SqlRunner.QueryAsync(conn, sql, reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, schema, count = result.RowCount, tables = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("schema", schema).Set("count", result.RowCount).Set("tables", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "mssql_list_views"),
@@ -71,7 +62,7 @@ ORDER BY s.name, t.name";
         var sql = $@"SELECT s.name AS [schema], v.name AS [view], v.create_date, v.modify_date
 FROM sys.views v JOIN sys.schemas s ON s.schema_id = v.schema_id {where} ORDER BY s.name, v.name";
         var result = await SqlRunner.QueryAsync(conn, sql, reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, schema, count = result.RowCount, views = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("schema", schema).Set("count", result.RowCount).Set("views", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "mssql_list_stored_procedures"),
@@ -88,7 +79,7 @@ FROM sys.views v JOIN sys.schemas s ON s.schema_id = v.schema_id {where} ORDER B
 FROM sys.objects o JOIN sys.schemas s ON s.schema_id = o.schema_id
 WHERE o.type IN ('P','PC','FN','IF','TF') {where} ORDER BY s.name, o.name";
         var result = await SqlRunner.QueryAsync(conn, sql, reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, schema, count = result.RowCount, routines = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("schema", schema).Set("count", result.RowCount).Set("routines", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "mssql_describe_table"),
@@ -124,7 +115,13 @@ FROM sys.foreign_keys fk
 JOIN sys.objects o ON o.object_id = fk.parent_object_id
 JOIN sys.schemas s ON s.schema_id = o.schema_id
 WHERE s.name = '{safeS}' AND o.name = '{safeN}'", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, table = $"{schema}.{name}", columns = columns.Rows, indexes = indexes.Rows, foreignKeys = fks.Rows }, JsonOpts.Default);
+        return McpJson.Object()
+            .Set("alias", alias)
+            .Set("table", $"{schema}.{name}")
+            .Set("columns", SqlJson.Rows(columns.Rows))
+            .Set("indexes", SqlJson.Rows(indexes.Rows))
+            .Set("foreignKeys", SqlJson.Rows(fks.Rows))
+            .ToJsonString();
     }
 
     [McpServerTool(Name = "mssql_search_objects"),
@@ -143,7 +140,7 @@ FROM sys.objects o
 JOIN sys.schemas s ON s.schema_id = o.schema_id
 WHERE o.is_ms_shipped = 0 AND o.name LIKE '{pattern}'
 ORDER BY o.type_desc, s.name, o.name", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, query, count = result.RowCount, rows = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("query", query).Set("count", result.RowCount).Set("rows", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "mssql_get_object_definition"),
@@ -158,7 +155,7 @@ ORDER BY o.type_desc, s.name, o.name", reg.Options, ct).ConfigureAwait(false);
         var (schema, obj) = SplitQualified(name, "dbo");
         var safe = $"{schema}.{obj}".Replace("'", "''");
         var defs = await SqlRunner.SelectStringsAsync(conn, $"SELECT OBJECT_DEFINITION(OBJECT_ID('{safe}'))", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, name = $"{schema}.{obj}", definition = defs.FirstOrDefault() }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("name", $"{schema}.{obj}").Set("definition", defs.FirstOrDefault()).ToJsonString();
     }
 
     // ───────────────────────────── query / execute ─────────────────────────────
@@ -173,11 +170,7 @@ ORDER BY o.type_desc, s.name, o.name", reg.Options, ct).ConfigureAwait(false);
     {
         await using var conn = (SqlConnection)await reg.OpenAsync(SqlEngine.Mssql, alias, ct).ConfigureAwait(false);
         var result = await SqlRunner.QueryAsync(conn, sql, reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new
-        {
-            alias, columns = result.Columns, types = result.ColumnTypes, rowCount = result.RowCount,
-            truncated = result.Truncated, cellsTruncated = result.CellsTruncated, rows = result.Rows,
-        }, JsonOpts.Default);
+        return SqlJson.Query(alias, result);
     }
 
     [McpServerTool(Name = "mssql_execute"),
@@ -191,7 +184,7 @@ ORDER BY o.type_desc, s.name, o.name", reg.Options, ct).ConfigureAwait(false);
         reg.RequireWritable("mssql_execute");
         await using var conn = (SqlConnection)await reg.OpenAsync(SqlEngine.Mssql, alias, ct).ConfigureAwait(false);
         var rows = await SqlRunner.ExecuteAsync(conn, sql, reg.Options, ct, "mssql", alias, "mssql_execute").ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, rowsAffected = rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("rowsAffected", rows).ToJsonString();
     }
 
     // ───────────────────────────── editing: views / procedures ─────────────────────────────
@@ -210,7 +203,7 @@ ORDER BY o.type_desc, s.name, o.name", reg.Options, ct).ConfigureAwait(false);
         var sql = $"CREATE OR ALTER VIEW [{schema}].[{view}] AS\n{body}";
         await using var conn = (SqlConnection)await reg.OpenAsync(SqlEngine.Mssql, alias, ct).ConfigureAwait(false);
         await SqlRunner.ExecuteAsync(conn, sql, reg.Options, ct, "mssql", alias, "mssql_alter_view").ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, view = $"{schema}.{view}" }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("view", $"{schema}.{view}").ToJsonString();
     }
 
     [McpServerTool(Name = "mssql_alter_procedure"),
@@ -224,11 +217,11 @@ ORDER BY o.type_desc, s.name, o.name", reg.Options, ct).ConfigureAwait(false);
         reg.RequireWritable("mssql_alter_procedure");
         await using var conn = (SqlConnection)await reg.OpenAsync(SqlEngine.Mssql, alias, ct).ConfigureAwait(false);
         await SqlRunner.ExecuteAsync(conn, sql, reg.Options, ct, "mssql", alias, "mssql_alter_procedure").ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, executed = true }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("executed", true).ToJsonString();
     }
 
     [McpServerTool(Name = "mssql_drop_object"),
-     Description("DROP a table / view / procedure / function. Doubly gated: needs ReadOnly=false AND AllowDangerous=true.")]
+     Description("DROP a table / view / procedure / function. Doubly gated: needs ReadOnly=false AND AllowDestructive=true.")]
     public static async Task<string> DropObject(
         SqlServerRegistry reg,
         [Description("Object type: TABLE | VIEW | PROCEDURE | FUNCTION | TRIGGER | INDEX.")] string objectType,
@@ -237,14 +230,14 @@ ORDER BY o.type_desc, s.name, o.name", reg.Options, ct).ConfigureAwait(false);
         CancellationToken ct = default)
     {
         reg.RequireWritable("mssql_drop_object");
-        reg.RequireDangerous("mssql_drop_object");
+        reg.RequireDestructive("mssql_drop_object");
         var kind = objectType.Trim().ToUpperInvariant();
         var allowed = new[] { "TABLE", "VIEW", "PROCEDURE", "FUNCTION", "TRIGGER", "INDEX" };
         if (!allowed.Contains(kind))
             throw new ArgumentException($"objectType must be one of: {string.Join(", ", allowed)}", nameof(objectType));
         await using var conn = (SqlConnection)await reg.OpenAsync(SqlEngine.Mssql, alias, ct).ConfigureAwait(false);
         await SqlRunner.ExecuteAsync(conn, $"DROP {kind} {name}", reg.Options, ct, "mssql", alias, "mssql_drop_object").ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, dropped = $"{kind} {name}" }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("dropped", $"{kind} {name}").ToJsonString();
     }
 
     // ───────────────────────────── users / permissions ─────────────────────────────
@@ -258,7 +251,7 @@ ORDER BY o.type_desc, s.name, o.name", reg.Options, ct).ConfigureAwait(false);
     {
         await using var conn = (SqlConnection)await reg.OpenAsync(SqlEngine.Mssql, alias, ct).ConfigureAwait(false);
         var result = await SqlRunner.QueryAsync(conn, "SELECT name, type_desc, is_disabled, create_date, modify_date FROM sys.server_principals WHERE type IN ('S','U','G') ORDER BY name", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, count = result.RowCount, logins = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("count", result.RowCount).Set("logins", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "mssql_list_users"),
@@ -270,7 +263,7 @@ ORDER BY o.type_desc, s.name, o.name", reg.Options, ct).ConfigureAwait(false);
     {
         await using var conn = (SqlConnection)await reg.OpenAsync(SqlEngine.Mssql, alias, ct).ConfigureAwait(false);
         var result = await SqlRunner.QueryAsync(conn, "SELECT name, type_desc, default_schema_name, create_date, modify_date FROM sys.database_principals WHERE type IN ('S','U','G') AND name NOT LIKE '##%' ORDER BY name", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, count = result.RowCount, users = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("count", result.RowCount).Set("users", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "mssql_create_login"),
@@ -286,7 +279,7 @@ ORDER BY o.type_desc, s.name, o.name", reg.Options, ct).ConfigureAwait(false);
         var safeN = name.Replace("'", "''"); var safeP = password.Replace("'", "''");
         await using var conn = (SqlConnection)await reg.OpenAsync(SqlEngine.Mssql, alias, ct).ConfigureAwait(false);
         await SqlRunner.ExecuteAsync(conn, $"CREATE LOGIN [{safeN}] WITH PASSWORD = '{safeP}'", reg.Options, ct, "mssql", alias, "mssql_create_login").ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, createdLogin = name }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("createdLogin", name).ToJsonString();
     }
 
     [McpServerTool(Name = "mssql_create_user"),
@@ -304,7 +297,7 @@ ORDER BY o.type_desc, s.name, o.name", reg.Options, ct).ConfigureAwait(false);
         var schemaClause = string.IsNullOrWhiteSpace(defaultSchema) ? "" : $" WITH DEFAULT_SCHEMA = [{defaultSchema.Replace("'", "''")}]";
         await using var conn = (SqlConnection)await reg.OpenAsync(SqlEngine.Mssql, alias, ct).ConfigureAwait(false);
         await SqlRunner.ExecuteAsync(conn, $"CREATE USER [{safeU}] FOR LOGIN [{safeL}]{schemaClause}", reg.Options, ct, "mssql", alias, "mssql_create_user").ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, createdUser = user, forLogin = login }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("createdUser", user).Set("forLogin", login).ToJsonString();
     }
 
     [McpServerTool(Name = "mssql_grant"),
@@ -321,7 +314,7 @@ ORDER BY o.type_desc, s.name, o.name", reg.Options, ct).ConfigureAwait(false);
         await using var conn = (SqlConnection)await reg.OpenAsync(SqlEngine.Mssql, alias, ct).ConfigureAwait(false);
         var sql = $"GRANT {permission} ON {onObject} TO [{toPrincipal.Replace("'", "''")}]";
         await SqlRunner.ExecuteAsync(conn, sql, reg.Options, ct, "mssql", alias, "mssql_grant").ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, granted = sql }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("granted", sql).ToJsonString();
     }
 
     [McpServerTool(Name = "mssql_revoke"),
@@ -338,7 +331,7 @@ ORDER BY o.type_desc, s.name, o.name", reg.Options, ct).ConfigureAwait(false);
         await using var conn = (SqlConnection)await reg.OpenAsync(SqlEngine.Mssql, alias, ct).ConfigureAwait(false);
         var sql = $"REVOKE {permission} ON {onObject} FROM [{fromPrincipal.Replace("'", "''")}]";
         await SqlRunner.ExecuteAsync(conn, sql, reg.Options, ct, "mssql", alias, "mssql_revoke").ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, revoked = sql }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("revoked", sql).ToJsonString();
     }
 
     // ───────────────────────────── backup ─────────────────────────────
@@ -358,7 +351,7 @@ ORDER BY o.type_desc, s.name, o.name", reg.Options, ct).ConfigureAwait(false);
         var sql = $"BACKUP DATABASE [{safeDb}] TO DISK = N'{safePath}' WITH {(append ? "NOINIT" : "INIT")}, FORMAT, COMPRESSION";
         await using var conn = (SqlConnection)await reg.OpenAsync(SqlEngine.Mssql, alias, ct).ConfigureAwait(false);
         await SqlRunner.ExecuteAsync(conn, sql, reg.Options, ct, "mssql", alias, "mssql_backup_database").ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, database, toPath, append }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("database", database).Set("toPath", toPath).Set("append", append).ToJsonString();
     }
 
     // ───────────────────────────── diagnostics ─────────────────────────────
@@ -376,12 +369,12 @@ ORDER BY o.type_desc, s.name, o.name", reg.Options, ct).ConfigureAwait(false);
             await using var conn = (SqlConnection)await reg.OpenAsync(SqlEngine.Mssql, alias, ct).ConfigureAwait(false);
             await SqlRunner.QueryAsync(conn, "SELECT 1", reg.Options, ct).ConfigureAwait(false);
             sw.Stop();
-            return JsonSerializer.Serialize(new { alias, ok = true, elapsedMs = sw.ElapsedMilliseconds }, JsonOpts.Default);
+            return SqlJson.Connection(alias, ok: true, sw.ElapsedMilliseconds);
         }
         catch (Exception ex)
         {
             sw.Stop();
-            return JsonSerializer.Serialize(new { alias, ok = false, elapsedMs = sw.ElapsedMilliseconds, error = ex.Message }, JsonOpts.Default);
+            return SqlJson.Connection(alias, ok: false, sw.ElapsedMilliseconds, ex.Message);
         }
     }
 
@@ -403,7 +396,7 @@ SELECT
     SUSER_SNAME()                               AS currentLogin,
     SUSER_NAME()                                AS currentUser,
     GETUTCDATE()                                AS serverUtc", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, info = result.Rows.FirstOrDefault() }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("info", SqlJson.Row(result.Rows.FirstOrDefault())).ToJsonString();
     }
 
     [McpServerTool(Name = "mssql_explain"),
@@ -421,7 +414,7 @@ SELECT
         try
         {
             var result = await SqlRunner.QueryAsync(conn, sql, reg.Options, ct).ConfigureAwait(false);
-            return JsonSerializer.Serialize(new { alias, plan = result.Rows }, JsonOpts.Default);
+            return McpJson.Object().Set("alias", alias).Set("plan", SqlJson.Rows(result.Rows)).ToJsonString();
         }
         finally { await SqlRunner.ExecuteAsync(conn, "SET SHOWPLAN_XML OFF", reg.Options, ct).ConfigureAwait(false); }
     }
@@ -437,11 +430,7 @@ SELECT
     {
         await using var conn = (SqlConnection)await reg.OpenAsync(SqlEngine.Mssql, alias, ct).ConfigureAwait(false);
         var result = await SqlRunner.QueryWithParamsAsync(conn, sql, parameters, reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new
-        {
-            alias, columns = result.Columns, types = result.ColumnTypes, rowCount = result.RowCount,
-            truncated = result.Truncated, cellsTruncated = result.CellsTruncated, rows = result.Rows,
-        }, JsonOpts.Default);
+        return SqlJson.Query(alias, result);
     }
 
     [McpServerTool(Name = "mssql_list_active_sessions"),
@@ -460,7 +449,7 @@ FROM sys.dm_exec_sessions s
 LEFT JOIN sys.dm_exec_requests r ON r.session_id = s.session_id
 WHERE s.is_user_process = 1
 ORDER BY s.session_id", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, count = result.RowCount, sessions = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("count", result.RowCount).Set("sessions", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "mssql_list_blocking"),
@@ -480,7 +469,7 @@ SELECT r.session_id AS blocked_session, r.blocking_session_id AS blocker_session
 FROM sys.dm_exec_requests r
 CROSS APPLY sys.dm_exec_sql_text(r.sql_handle) t
 WHERE r.blocking_session_id <> 0", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, count = result.RowCount, blocking = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("count", result.RowCount).Set("blocking", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     // ───────────────────────────── helpers ─────────────────────────────

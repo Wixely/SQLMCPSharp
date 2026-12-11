@@ -1,6 +1,6 @@
 using System.ComponentModel;
 using System.Text;
-using System.Text.Json;
+using DnaX.MCPFab;
 using ModelContextProtocol.Server;
 using Oracle.ManagedDataAccess.Client;
 using SQLMCPSharp.Services;
@@ -12,16 +12,7 @@ public sealed class OracleTools
 {
     [McpServerTool(Name = "oracle_list_servers"),
      Description("**CALL FIRST** when you don't already know the Oracle aliases. Returns every configured connection's alias + description + the default alias picked when a tool's `alias` argument is omitted. Each alias is the handle every other oracle_* tool accepts.")]
-    public static string ListServers(SqlServerRegistry reg)
-    {
-        reg.RequireEnabled(SqlEngine.Oracle);
-        var aliases = reg.ListAliases(SqlEngine.Oracle);
-        return JsonSerializer.Serialize(new
-        {
-            defaultAlias = reg.DefaultAlias(SqlEngine.Oracle),
-            servers = aliases.Values.Select(s => new { alias = s.Alias, description = s.Description }),
-        }, JsonOpts.Default);
-    }
+    public static string ListServers(SqlServerRegistry reg) => SqlJson.Servers(reg, SqlEngine.Oracle);
 
     [McpServerTool(Name = "oracle_list_schemas"),
      Description("List schemas (users) visible to the connected account.")]
@@ -32,7 +23,7 @@ public sealed class OracleTools
     {
         await using var conn = (OracleConnection)await reg.OpenAsync(SqlEngine.Oracle, alias, ct).ConfigureAwait(false);
         var result = await SqlRunner.QueryAsync(conn, "SELECT username, account_status, created FROM all_users ORDER BY username", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, count = result.RowCount, schemas = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("count", result.RowCount).Set("schemas", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "oracle_list_tables"),
@@ -48,7 +39,7 @@ public sealed class OracleTools
             ? "SELECT table_name, num_rows, last_analyzed FROM user_tables ORDER BY table_name"
             : $"SELECT owner, table_name, num_rows, last_analyzed FROM all_tables WHERE owner = '{owner.ToUpperInvariant().Replace("'", "''")}' ORDER BY table_name";
         var result = await SqlRunner.QueryAsync(conn, sql, reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, owner, count = result.RowCount, tables = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("owner", owner).Set("count", result.RowCount).Set("tables", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "oracle_list_views"),
@@ -64,7 +55,7 @@ public sealed class OracleTools
             ? "SELECT view_name FROM user_views ORDER BY view_name"
             : $"SELECT owner, view_name FROM all_views WHERE owner = '{owner.ToUpperInvariant().Replace("'", "''")}' ORDER BY view_name";
         var result = await SqlRunner.QueryAsync(conn, sql, reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, owner, count = result.RowCount, views = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("owner", owner).Set("count", result.RowCount).Set("views", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "oracle_list_packages"),
@@ -80,7 +71,7 @@ public sealed class OracleTools
             ? "SELECT object_name, object_type, status, last_ddl_time FROM user_objects WHERE object_type IN ('PACKAGE','PACKAGE BODY') ORDER BY object_name, object_type"
             : $"SELECT owner, object_name, object_type, status, last_ddl_time FROM all_objects WHERE object_type IN ('PACKAGE','PACKAGE BODY') AND owner = '{owner.ToUpperInvariant().Replace("'", "''")}' ORDER BY object_name, object_type";
         var result = await SqlRunner.QueryAsync(conn, sql, reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, owner, count = result.RowCount, packages = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("owner", owner).Set("count", result.RowCount).Set("packages", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "oracle_get_package_source"),
@@ -102,7 +93,13 @@ public sealed class OracleTools
         var lines = await SqlRunner.SelectStringsAsync(conn, sql, reg.Options, ct).ConfigureAwait(false);
         var source = new StringBuilder();
         foreach (var line in lines) source.Append(line);
-        return JsonSerializer.Serialize(new { alias, owner, packageName, type, source = source.ToString() }, JsonOpts.Default);
+        return McpJson.Object()
+            .Set("alias", alias)
+            .Set("owner", owner)
+            .Set("packageName", packageName)
+            .Set("type", type)
+            .Set("source", source.ToString())
+            .ToJsonString();
     }
 
     [McpServerTool(Name = "oracle_alter_package_body"),
@@ -116,7 +113,7 @@ public sealed class OracleTools
         reg.RequireWritable("oracle_alter_package_body");
         await using var conn = (OracleConnection)await reg.OpenAsync(SqlEngine.Oracle, alias, ct).ConfigureAwait(false);
         await SqlRunner.ExecuteAsync(conn, sql, reg.Options, ct, "oracle", alias, "oracle_alter_package_body").ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, executed = true }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("executed", true).ToJsonString();
     }
 
     [McpServerTool(Name = "oracle_describe_table"),
@@ -135,7 +132,7 @@ public sealed class OracleTools
         var cols = await SqlRunner.QueryAsync(conn,
             $"SELECT column_name, data_type, data_length, data_precision, data_scale, nullable, data_default FROM {view} WHERE table_name = '{safeName}' {ownerClause} ORDER BY column_id",
             reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, table = (owner is null ? name : $"{owner}.{name}"), columns = cols.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("table", owner is null ? name : $"{owner}.{name}").Set("columns", SqlJson.Rows(cols.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "oracle_query"),
@@ -148,11 +145,7 @@ public sealed class OracleTools
     {
         await using var conn = (OracleConnection)await reg.OpenAsync(SqlEngine.Oracle, alias, ct).ConfigureAwait(false);
         var result = await SqlRunner.QueryAsync(conn, sql, reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new
-        {
-            alias, columns = result.Columns, types = result.ColumnTypes, rowCount = result.RowCount,
-            truncated = result.Truncated, cellsTruncated = result.CellsTruncated, rows = result.Rows,
-        }, JsonOpts.Default);
+        return SqlJson.Query(alias, result);
     }
 
     [McpServerTool(Name = "oracle_execute"),
@@ -166,7 +159,7 @@ public sealed class OracleTools
         reg.RequireWritable("oracle_execute");
         await using var conn = (OracleConnection)await reg.OpenAsync(SqlEngine.Oracle, alias, ct).ConfigureAwait(false);
         var rows = await SqlRunner.ExecuteAsync(conn, sql, reg.Options, ct, "oracle", alias, "oracle_execute").ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, rowsAffected = rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("rowsAffected", rows).ToJsonString();
     }
 
     [McpServerTool(Name = "oracle_search_objects"),
@@ -184,7 +177,13 @@ public sealed class OracleTools
             ? $"SELECT object_type, object_name, status, last_ddl_time FROM user_objects WHERE object_name LIKE '{pattern}' ORDER BY object_type, object_name"
             : $"SELECT owner, object_type, object_name, status, last_ddl_time FROM all_objects WHERE owner = '{owner.ToUpperInvariant().Replace("'", "''")}' AND object_name LIKE '{pattern}' ORDER BY object_type, object_name";
         var result = await SqlRunner.QueryAsync(conn, sql, reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, query, owner, count = result.RowCount, rows = result.Rows }, JsonOpts.Default);
+        return McpJson.Object()
+            .Set("alias", alias)
+            .Set("query", query)
+            .Set("owner", owner)
+            .Set("count", result.RowCount)
+            .Set("rows", SqlJson.Rows(result.Rows))
+            .ToJsonString();
     }
 
     [McpServerTool(Name = "oracle_get_user_privileges"),
@@ -200,7 +199,13 @@ public sealed class OracleTools
         var sys = await SqlRunner.QueryAsync(conn, $"SELECT privilege, admin_option FROM dba_sys_privs WHERE grantee = '{u}' ORDER BY privilege", reg.Options, ct).ConfigureAwait(false);
         var tab = await SqlRunner.QueryAsync(conn, $"SELECT owner, table_name, privilege, grantable FROM dba_tab_privs WHERE grantee = '{u}' ORDER BY owner, table_name, privilege", reg.Options, ct).ConfigureAwait(false);
         var roles = await SqlRunner.QueryAsync(conn, $"SELECT granted_role, admin_option, default_role FROM dba_role_privs WHERE grantee = '{u}' ORDER BY granted_role", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, user, systemPrivileges = sys.Rows, tablePrivileges = tab.Rows, roles = roles.Rows }, JsonOpts.Default);
+        return McpJson.Object()
+            .Set("alias", alias)
+            .Set("user", user)
+            .Set("systemPrivileges", SqlJson.Rows(sys.Rows))
+            .Set("tablePrivileges", SqlJson.Rows(tab.Rows))
+            .Set("roles", SqlJson.Rows(roles.Rows))
+            .ToJsonString();
     }
 
     [McpServerTool(Name = "oracle_create_user"),
@@ -218,7 +223,7 @@ public sealed class OracleTools
         var ts = string.IsNullOrWhiteSpace(defaultTablespace) ? "" : $" DEFAULT TABLESPACE {defaultTablespace.Replace("\"", "")}";
         await using var conn = (OracleConnection)await reg.OpenAsync(SqlEngine.Oracle, alias, ct).ConfigureAwait(false);
         await SqlRunner.ExecuteAsync(conn, $"CREATE USER {safeU} IDENTIFIED BY \"{safeP}\"{ts}", reg.Options, ct, "oracle", alias, "oracle_create_user").ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, createdUser = user }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("createdUser", user).ToJsonString();
     }
 
     [McpServerTool(Name = "oracle_grant"),
@@ -237,7 +242,7 @@ public sealed class OracleTools
             ? $"GRANT {privilege} TO {toUser}"
             : $"GRANT {privilege} ON {onObject} TO {toUser}";
         await SqlRunner.ExecuteAsync(conn, sql, reg.Options, ct, "oracle", alias, "oracle_grant").ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, granted = sql }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("granted", sql).ToJsonString();
     }
 
     // ───────────────────────────── diagnostics ─────────────────────────────
@@ -255,12 +260,12 @@ public sealed class OracleTools
             await using var conn = (OracleConnection)await reg.OpenAsync(SqlEngine.Oracle, alias, ct).ConfigureAwait(false);
             await SqlRunner.QueryAsync(conn, "SELECT 1 FROM DUAL", reg.Options, ct).ConfigureAwait(false);
             sw.Stop();
-            return JsonSerializer.Serialize(new { alias, ok = true, elapsedMs = sw.ElapsedMilliseconds }, JsonOpts.Default);
+            return SqlJson.Connection(alias, ok: true, sw.ElapsedMilliseconds);
         }
         catch (Exception ex)
         {
             sw.Stop();
-            return JsonSerializer.Serialize(new { alias, ok = false, elapsedMs = sw.ElapsedMilliseconds, error = ex.Message }, JsonOpts.Default);
+            return SqlJson.Connection(alias, ok: false, sw.ElapsedMilliseconds, ex.Message);
         }
     }
 
@@ -281,7 +286,7 @@ SELECT SYS_CONTEXT('USERENV','SESSION_USER')    AS session_user,
        SYS_CONTEXT('USERENV','INSTANCE_NAME')   AS instance_name,
        SYSTIMESTAMP                              AS server_time
 FROM DUAL", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, banner, info = ctx.Rows.FirstOrDefault() }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("banner", banner).Set("info", SqlJson.Row(ctx.Rows.FirstOrDefault())).ToJsonString();
     }
 
     [McpServerTool(Name = "oracle_explain"),
@@ -296,7 +301,7 @@ FROM DUAL", reg.Options, ct).ConfigureAwait(false);
         // EXPLAIN PLAN writes into plan_table; DBMS_XPLAN.DISPLAY pivots it into rows of text.
         await SqlRunner.ExecuteAsync(conn, "EXPLAIN PLAN FOR " + sql, reg.Options, ct).ConfigureAwait(false);
         var lines = await SqlRunner.SelectStringsAsync(conn, "SELECT plan_table_output FROM table(DBMS_XPLAN.DISPLAY)", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, plan = lines }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("plan", SqlJson.Strings(lines)).ToJsonString();
     }
 
     [McpServerTool(Name = "oracle_query_with_params"),
@@ -314,11 +319,7 @@ FROM DUAL", reg.Options, ct).ConfigureAwait(false);
         foreach (var (k, v) in parameters)
             stripped[k.TrimStart(':', '@')] = v;
         var result = await SqlRunner.QueryWithParamsAsync(conn, sql, stripped, reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new
-        {
-            alias, columns = result.Columns, types = result.ColumnTypes, rowCount = result.RowCount,
-            truncated = result.Truncated, cellsTruncated = result.CellsTruncated, rows = result.Rows,
-        }, JsonOpts.Default);
+        return SqlJson.Query(alias, result);
     }
 
     [McpServerTool(Name = "oracle_list_active_sessions"),
@@ -334,7 +335,7 @@ SELECT sid, serial#, username, osuser, machine, program, status, sql_id, blockin
 FROM v$session
 WHERE type <> 'BACKGROUND'
 ORDER BY sid", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, count = result.RowCount, sessions = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("count", result.RowCount).Set("sessions", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "oracle_list_blocking"),
@@ -352,7 +353,7 @@ SELECT s.sid, s.username, s.osuser, s.program, s.event,
 FROM v$session s
 LEFT JOIN v$session b ON b.sid = s.blocking_session
 WHERE s.blocking_session IS NOT NULL", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, count = result.RowCount, blocking = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("count", result.RowCount).Set("blocking", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     private static (string? Owner, string Name) SplitQualified(string raw)

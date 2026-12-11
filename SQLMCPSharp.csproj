@@ -2,12 +2,15 @@
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
-    <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
     <RootNamespace>SQLMCPSharp</RootNamespace>
     <AssemblyName>SQLMCPSharp</AssemblyName>
     <ApplicationIcon>wmcp.ico</ApplicationIcon>
+    <!--
+      McpFabTrimPolicy is deliberately NOT set here: it is declared in Directory.Build.props.
+      This file is imported after that one, so a value set here cannot reach the tiers keyed on
+      it - but DnaX.MCPFab.Build.targets is imported late enough to see it, and fails with
+      MCPFAB004 when the two disagree.
+    -->
   </PropertyGroup>
 
   <ItemGroup>
@@ -15,33 +18,43 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" />
-    <PackageReference Include="ModelContextProtocol.AspNetCore" />
+    <!-- Host, logging, auth and the MCP stack arrive through MCPFab. -->
+    <PackageReference Include="DnaX.MCPFab" />
+    <PackageReference Include="DnaX.MCPFab.Build">
+      <PrivateAssets>all</PrivateAssets>
+      <IncludeAssets>runtime; build; native; contentfiles; analyzers; buildtransitive</IncludeAssets>
+    </PackageReference>
     <PackageReference Include="Microsoft.Data.SqlClient" />
     <PackageReference Include="MySqlConnector" />
     <PackageReference Include="Microsoft.Data.Sqlite" />
     <PackageReference Include="Oracle.ManagedDataAccess.Core" />
-    <PackageReference Include="Serilog.AspNetCore" />
-    <PackageReference Include="Serilog.Settings.Configuration" />
-    <PackageReference Include="Serilog.Sinks.Console" />
-    <PackageReference Include="Serilog.Sinks.File" />
-    <PackageReference Include="Serilog.Enrichers.Environment" />
-    <PackageReference Include="Serilog.Enrichers.Process" />
-    <PackageReference Include="Serilog.Enrichers.Thread" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <EmbeddedResource Include="wmcp.ico" LogicalName="MCPSharp.wmcp.ico" />
   </ItemGroup>
 
   <ItemGroup>
     <None Update="SQLMCPSharp.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
     </None>
     <None Update="SQLMCPSharp.*.json">
       <CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory>
+      <CopyToPublishDirectory>PreserveNewest</CopyToPublishDirectory>
       <DependentUpon>SQLMCPSharp.json</DependentUpon>
     </None>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!--
+      This csproj sits at the repository root, so the SDK's default **/*.cs glob reaches into
+      tests/ and compiles the test sources into the server assembly.
+    -->
+    <Compile Remove="tests/**" />
+    <None Remove="tests/**" />
+    <EmbeddedResource Remove="tests/**" />
+    <Content Remove="tests/**" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="SQLMCPSharp.Tests" />
   </ItemGroup>
 
 </Project>

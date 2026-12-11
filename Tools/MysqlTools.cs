@@ -1,5 +1,5 @@
 using System.ComponentModel;
-using System.Text.Json;
+using DnaX.MCPFab;
 using ModelContextProtocol.Server;
 using MySqlConnector;
 using SQLMCPSharp.Services;
@@ -11,16 +11,7 @@ public sealed class MysqlTools
 {
     [McpServerTool(Name = "mysql_list_servers"),
      Description("**CALL FIRST** when you don't already know the MySQL/MariaDB aliases. Returns every configured connection's alias + description + the default alias picked when a tool's `alias` argument is omitted. Each alias is the handle every other mysql_* tool accepts.")]
-    public static string ListServers(SqlServerRegistry reg)
-    {
-        reg.RequireEnabled(SqlEngine.Mysql);
-        var aliases = reg.ListAliases(SqlEngine.Mysql);
-        return JsonSerializer.Serialize(new
-        {
-            defaultAlias = reg.DefaultAlias(SqlEngine.Mysql),
-            servers = aliases.Values.Select(s => new { alias = s.Alias, description = s.Description }),
-        }, JsonOpts.Default);
-    }
+    public static string ListServers(SqlServerRegistry reg) => SqlJson.Servers(reg, SqlEngine.Mysql);
 
     [McpServerTool(Name = "mysql_list_databases"),
      Description("List databases (schemas) on the server.")]
@@ -31,7 +22,7 @@ public sealed class MysqlTools
     {
         await using var conn = (MySqlConnection)await reg.OpenAsync(SqlEngine.Mysql, alias, ct).ConfigureAwait(false);
         var result = await SqlRunner.QueryAsync(conn, "SELECT schema_name FROM information_schema.schemata ORDER BY schema_name", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, count = result.RowCount, databases = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("count", result.RowCount).Set("databases", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "mysql_list_tables"),
@@ -49,7 +40,7 @@ public sealed class MysqlTools
         var result = await SqlRunner.QueryAsync(conn,
             $"SELECT table_schema, table_name, table_rows, create_time, update_time FROM information_schema.tables WHERE table_type='BASE TABLE' {schemaClause} ORDER BY table_schema, table_name",
             reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, database, count = result.RowCount, tables = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("database", database).Set("count", result.RowCount).Set("tables", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "mysql_list_views"),
@@ -67,7 +58,7 @@ public sealed class MysqlTools
         var result = await SqlRunner.QueryAsync(conn,
             $"SELECT table_schema, table_name FROM information_schema.views WHERE 1=1 {schemaClause} ORDER BY table_schema, table_name",
             reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, database, count = result.RowCount, views = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("database", database).Set("count", result.RowCount).Set("views", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "mysql_list_routines"),
@@ -85,7 +76,7 @@ public sealed class MysqlTools
         var result = await SqlRunner.QueryAsync(conn,
             $"SELECT routine_schema, routine_name, routine_type, data_type, created, last_altered FROM information_schema.routines WHERE 1=1 {schemaClause} ORDER BY routine_schema, routine_name",
             reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, database, count = result.RowCount, routines = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("database", database).Set("count", result.RowCount).Set("routines", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "mysql_describe_table"),
@@ -106,7 +97,12 @@ public sealed class MysqlTools
         var fks = await SqlRunner.QueryAsync(conn,
             $"SELECT constraint_name, column_name, referenced_table_schema, referenced_table_name, referenced_column_name FROM information_schema.key_column_usage WHERE {schemaClause} AND table_name = '{safeName}' AND referenced_table_name IS NOT NULL",
             reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, table = (db is null ? name : $"{db}.{name}"), columns = cols.Rows, foreignKeys = fks.Rows }, JsonOpts.Default);
+        return McpJson.Object()
+            .Set("alias", alias)
+            .Set("table", db is null ? name : $"{db}.{name}")
+            .Set("columns", SqlJson.Rows(cols.Rows))
+            .Set("foreignKeys", SqlJson.Rows(fks.Rows))
+            .ToJsonString();
     }
 
     [McpServerTool(Name = "mysql_query"),
@@ -119,11 +115,7 @@ public sealed class MysqlTools
     {
         await using var conn = (MySqlConnection)await reg.OpenAsync(SqlEngine.Mysql, alias, ct).ConfigureAwait(false);
         var result = await SqlRunner.QueryAsync(conn, sql, reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new
-        {
-            alias, columns = result.Columns, types = result.ColumnTypes, rowCount = result.RowCount,
-            truncated = result.Truncated, cellsTruncated = result.CellsTruncated, rows = result.Rows,
-        }, JsonOpts.Default);
+        return SqlJson.Query(alias, result);
     }
 
     [McpServerTool(Name = "mysql_execute"),
@@ -137,7 +129,7 @@ public sealed class MysqlTools
         reg.RequireWritable("mysql_execute");
         await using var conn = (MySqlConnection)await reg.OpenAsync(SqlEngine.Mysql, alias, ct).ConfigureAwait(false);
         var rows = await SqlRunner.ExecuteAsync(conn, sql, reg.Options, ct, "mysql", alias, "mysql_execute").ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, rowsAffected = rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("rowsAffected", rows).ToJsonString();
     }
 
     [McpServerTool(Name = "mysql_search_objects"),
@@ -156,7 +148,7 @@ UNION ALL
 SELECT routine_schema, routine_name, routine_type FROM information_schema.routines WHERE routine_name LIKE '{pattern}'
 ORDER BY schema_name, object_name";
         var result = await SqlRunner.QueryAsync(conn, sql, reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, query, count = result.RowCount, rows = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("query", query).Set("count", result.RowCount).Set("rows", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "mysql_get_routine_definition"),
@@ -173,7 +165,7 @@ ORDER BY schema_name, object_name";
         var result = await SqlRunner.QueryAsync(conn,
             $"SELECT routine_schema, routine_name, routine_type, data_type, routine_definition FROM information_schema.routines WHERE {schemaClause} AND routine_name = '{routine.Replace("'", "''")}'",
             reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, name = (db is null ? routine : $"{db}.{routine}"), rows = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("name", db is null ? routine : $"{db}.{routine}").Set("rows", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "mysql_list_users"),
@@ -185,7 +177,7 @@ ORDER BY schema_name, object_name";
     {
         await using var conn = (MySqlConnection)await reg.OpenAsync(SqlEngine.Mysql, alias, ct).ConfigureAwait(false);
         var result = await SqlRunner.QueryAsync(conn, "SELECT user, host, account_locked, password_expired FROM mysql.user ORDER BY user, host", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, count = result.RowCount, users = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("count", result.RowCount).Set("users", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "mysql_create_user"),
@@ -202,7 +194,7 @@ ORDER BY schema_name, object_name";
         var safeU = user.Replace("'", "''"); var safeH = host.Replace("'", "''"); var safeP = password.Replace("'", "''");
         await using var conn = (MySqlConnection)await reg.OpenAsync(SqlEngine.Mysql, alias, ct).ConfigureAwait(false);
         await SqlRunner.ExecuteAsync(conn, $"CREATE USER '{safeU}'@'{safeH}' IDENTIFIED BY '{safeP}'", reg.Options, ct, "mysql", alias, "mysql_create_user").ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, createdUser = $"'{user}'@'{host}'" }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("createdUser", $"'{user}'@'{host}'").ToJsonString();
     }
 
     [McpServerTool(Name = "mysql_grant"),
@@ -222,7 +214,7 @@ ORDER BY schema_name, object_name";
         await using var conn = (MySqlConnection)await reg.OpenAsync(SqlEngine.Mysql, alias, ct).ConfigureAwait(false);
         await SqlRunner.ExecuteAsync(conn, sql, reg.Options, ct, "mysql", alias, "mysql_grant").ConfigureAwait(false);
         await SqlRunner.ExecuteAsync(conn, "FLUSH PRIVILEGES", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, granted = sql }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("granted", sql).ToJsonString();
     }
 
     [McpServerTool(Name = "mysql_revoke"),
@@ -241,7 +233,7 @@ ORDER BY schema_name, object_name";
         var sql = $"REVOKE {privileges} ON {onObject} FROM '{safeU}'@'{safeH}'";
         await using var conn = (MySqlConnection)await reg.OpenAsync(SqlEngine.Mysql, alias, ct).ConfigureAwait(false);
         await SqlRunner.ExecuteAsync(conn, sql, reg.Options, ct, "mysql", alias, "mysql_revoke").ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, revoked = sql }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("revoked", sql).ToJsonString();
     }
 
     // ───────────────────────────── diagnostics ─────────────────────────────
@@ -259,12 +251,12 @@ ORDER BY schema_name, object_name";
             await using var conn = (MySqlConnection)await reg.OpenAsync(SqlEngine.Mysql, alias, ct).ConfigureAwait(false);
             await SqlRunner.QueryAsync(conn, "SELECT 1", reg.Options, ct).ConfigureAwait(false);
             sw.Stop();
-            return JsonSerializer.Serialize(new { alias, ok = true, elapsedMs = sw.ElapsedMilliseconds }, JsonOpts.Default);
+            return SqlJson.Connection(alias, ok: true, sw.ElapsedMilliseconds);
         }
         catch (Exception ex)
         {
             sw.Stop();
-            return JsonSerializer.Serialize(new { alias, ok = false, elapsedMs = sw.ElapsedMilliseconds, error = ex.Message }, JsonOpts.Default);
+            return SqlJson.Connection(alias, ok: false, sw.ElapsedMilliseconds, ex.Message);
         }
     }
 
@@ -279,7 +271,7 @@ ORDER BY schema_name, object_name";
         var result = await SqlRunner.QueryAsync(conn, @"
 SELECT VERSION() AS version, DATABASE() AS currentDatabase, CURRENT_USER() AS currentUser,
        NOW() AS serverNow, @@version_compile_os AS os, @@character_set_server AS characterSet", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, info = result.Rows.FirstOrDefault() }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("info", SqlJson.Row(result.Rows.FirstOrDefault())).ToJsonString();
     }
 
     [McpServerTool(Name = "mysql_explain"),
@@ -292,7 +284,7 @@ SELECT VERSION() AS version, DATABASE() AS currentDatabase, CURRENT_USER() AS cu
     {
         await using var conn = (MySqlConnection)await reg.OpenAsync(SqlEngine.Mysql, alias, ct).ConfigureAwait(false);
         var result = await SqlRunner.QueryAsync(conn, "EXPLAIN FORMAT=JSON " + sql, reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, plan = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("plan", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "mysql_query_with_params"),
@@ -306,11 +298,7 @@ SELECT VERSION() AS version, DATABASE() AS currentDatabase, CURRENT_USER() AS cu
     {
         await using var conn = (MySqlConnection)await reg.OpenAsync(SqlEngine.Mysql, alias, ct).ConfigureAwait(false);
         var result = await SqlRunner.QueryWithParamsAsync(conn, sql, parameters, reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new
-        {
-            alias, columns = result.Columns, types = result.ColumnTypes, rowCount = result.RowCount,
-            truncated = result.Truncated, cellsTruncated = result.CellsTruncated, rows = result.Rows,
-        }, JsonOpts.Default);
+        return SqlJson.Query(alias, result);
     }
 
     [McpServerTool(Name = "mysql_list_active_sessions"),
@@ -324,7 +312,7 @@ SELECT VERSION() AS version, DATABASE() AS currentDatabase, CURRENT_USER() AS cu
         var result = await SqlRunner.QueryAsync(conn,
             "SELECT id, user, host, db, command, time, state, LEFT(info, 500) AS info FROM information_schema.processlist ORDER BY id",
             reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, count = result.RowCount, sessions = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("count", result.RowCount).Set("sessions", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "mysql_list_blocking"),
@@ -342,11 +330,16 @@ SELECT requesting_engine_transaction_id AS waiting_trx,
        blocking_engine_transaction_id   AS blocking_trx,
        object_schema, object_name, lock_type, lock_mode, lock_status
 FROM performance_schema.data_lock_waits", reg.Options, ct).ConfigureAwait(false);
-            return JsonSerializer.Serialize(new { alias, source = "performance_schema.data_lock_waits", count = result.RowCount, blocking = result.Rows }, JsonOpts.Default);
+            return McpJson.Object()
+                .Set("alias", alias)
+                .Set("source", "performance_schema.data_lock_waits")
+                .Set("count", result.RowCount)
+                .Set("blocking", SqlJson.Rows(result.Rows))
+                .ToJsonString();
         }
         catch (Exception ex)
         {
-            return JsonSerializer.Serialize(new { alias, error = ex.Message, hint = "Requires MySQL 8.0+ with performance_schema enabled." }, JsonOpts.Default);
+            return McpJson.Object().Set("alias", alias).Set("error", ex.Message).Set("hint", "Requires MySQL 8.0+ with performance_schema enabled.").ToJsonString();
         }
     }
 

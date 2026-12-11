@@ -1,182 +1,91 @@
-using System.Net;
-using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using DnaX.MCPFab;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Hosting;
-using Microsoft.Extensions.Hosting.WindowsServices;
-using Serilog;
+using Microsoft.Extensions.Logging;
+using ModelContextProtocol;
+using ModelContextProtocol.Server;
 using SQLMCPSharp.Configuration;
-using SQLMCPSharp.Hosting;
 using SQLMCPSharp.Services;
 
 namespace SQLMCPSharp;
 
 public static class Program
 {
-    public static int Main(string[] args)
+    private static readonly SqlEngine[] Engines = [SqlEngine.Mssql, SqlEngine.Mysql, SqlEngine.Sqlite, SqlEngine.Oracle];
+
+    public static async Task<int> Main(string[] args)
     {
-        var contentRoot = GetContentRoot();
-        var isService = WindowsServiceHelpers.IsWindowsService();
-        if (!isService)
-        {
-            McpSharpIcon.ApplyConsoleWindowIcon();
-        }
+        // Content root, the config chain, Kestrel binding, Windows service detection, Serilog,
+        // authentication, /healthz, exception handlers and the shutdown path all come from
+        // MCPFab. What remains below is only what is actually specific to this server.
+        McpFabBuilder builder = McpFabHost.CreateBuilder(
+            args,
+            new McpFabProduct("SQLMCPSharp", "SQLMCP_", DefaultPort: 5712, LogFilePrefix: "sqlmcp"));
 
-        Log.Logger = new LoggerConfiguration()
-            .MinimumLevel.Information()
-            .WriteTo.Console()
-            .WriteTo.File(
-                Path.Combine(contentRoot, "logs", "sqlmcp-bootstrap-.log"),
-                rollingInterval: RollingInterval.Day,
-                retainedFileCountLimit: 7,
-                shared: true)
-            .CreateBootstrapLogger();
+        builder.Services
+            .AddOptions<SqlOptions>()
+            .Bind(builder.Configuration.GetSection(SqlOptions.SectionName));
+        builder.Services.AddSingleton<SqlServerRegistry>();
 
-        try
-        {
-            var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+        // The SDK builds each tool's input schema from its parameter types through a fixed chain of
+        // source-generated contexts. The *_query_with_params tools take a Dictionary, which is in
+        // none of them, so a trimmed build would throw while the container is built.
+        JsonSerializerOptions toolSchema = new(McpJsonUtilities.DefaultOptions);
+        toolSchema.TypeInfoResolverChain.Insert(0, Tools.SqlJsonContext.Default);
+
+        // Conditional registration: each engine's tool class is only loaded into the MCP
+        // server when its bundle is Enabled. Keeps the tool surface presented to the agent
+        // tightly scoped — e.g. a SQLite-only deployment doesn't advertise 60+ mssql/mysql/
+        // oracle tools the agent would never be allowed to call.
+        SqlOptions sql = builder.Configuration.GetSection(SqlOptions.SectionName).Get<SqlOptions>() ?? new SqlOptions();
+        if (sql.Mssql.Enabled) builder.Mcp.WithTools<Tools.MssqlTools>(toolSchema);
+        if (sql.Mysql.Enabled) builder.Mcp.WithTools<Tools.MysqlTools>(toolSchema);
+        if (sql.Sqlite.Enabled) builder.Mcp.WithTools<Tools.SqliteTools>(toolSchema);
+        if (sql.Oracle.Enabled) builder.Mcp.WithTools<Tools.OracleTools>(toolSchema);
+
+        // The database's own error text instead of MCPFab's type-only fallback. Registered after
+        // MCPFab's filter, so it runs inside it.
+        builder.Services.AddOptions<McpServerOptions>().Configure<ILoggerFactory>((options, loggerFactory) =>
+            options.Filters.Request.CallToolFilters.Add(Tools.SqlToolErrors.Create(loggerFactory)));
+
+        builder
+            .Banner((services, banner) =>
             {
-                Args = args,
-                ContentRootPath = contentRoot,
+                SqlServerRegistry registry = services.GetRequiredService<SqlServerRegistry>();
+                banner.Line("Read-only", registry.IsReadOnly.ToString());
+                banner.Line("Allow destructive", registry.AllowDestructive.ToString());
+
+                foreach (SqlEngine engine in Engines)
+                {
+                    banner.Line(engine.ToString(), registry.IsEnabled(engine)
+                        ? $"enabled ({registry.ListAliases(engine).Count} server(s))"
+                        : "disabled");
+                }
+
+                foreach (string problem in registry.ConfigurationProblems)
+                {
+                    banner.Warn(problem);
+                }
+            })
+            .Health(services =>
+            {
+                SqlServerRegistry registry = services.GetRequiredService<SqlServerRegistry>();
+                JsonObject engines = McpJson.Object();
+                foreach (SqlEngine engine in Engines)
+                {
+                    engines.Set(engine.ToString().ToLowerInvariant(), McpJson.Object()
+                        .Set("enabled", registry.IsEnabled(engine))
+                        .Set("count", registry.ListAliases(engine).Count));
+                }
+
+                return McpJson.Object()
+                    .Set("path", builder.Server.Path)
+                    .Set("readOnly", registry.IsReadOnly)
+                    .Set("engines", engines);
             });
 
-            builder.Configuration
-                .SetBasePath(contentRoot)
-                .AddJsonFile(ResolveConfigFile(contentRoot, "appsettings.json"), optional: true, reloadOnChange: true)
-                .AddJsonFile(ResolveConfigFile(contentRoot, $"appsettings.{builder.Environment.EnvironmentName}.json"), optional: true, reloadOnChange: true)
-                .AddJsonFile(ResolveConfigFile(contentRoot, "appsettings.Local.json"), optional: true, reloadOnChange: true)
-                .AddJsonFile(ResolveConfigFile(contentRoot, "SQLMCPSharp.json"), optional: true, reloadOnChange: true)
-                .AddJsonFile(ResolveConfigFile(contentRoot, $"SQLMCPSharp.{builder.Environment.EnvironmentName}.json"), optional: true, reloadOnChange: true)
-                .AddJsonFile(ResolveConfigFile(contentRoot, "SQLMCPSharp.Local.json"), optional: true, reloadOnChange: true)
-                .AddEnvironmentVariables()
-                .AddEnvironmentVariables(prefix: "SQLMCP_")
-                .AddCommandLine(args);
-
-            if (isService)
-            {
-                var svcOptions = builder.Configuration.GetSection(ServerOptions.SectionName).Get<ServerOptions>() ?? new ServerOptions();
-                builder.Host.UseWindowsService(o => o.ServiceName = svcOptions.WindowsServiceName);
-            }
-
-            builder.Host.UseSerilog((ctx, services, cfg) => cfg
-                .ReadFrom.Configuration(ctx.Configuration)
-                .ReadFrom.Services(services)
-                .Enrich.FromLogContext());
-
-            builder.Services.Configure<SqlOptions>(builder.Configuration.GetSection(SqlOptions.SectionName));
-            builder.Services.Configure<ServerOptions>(builder.Configuration.GetSection(ServerOptions.SectionName));
-            builder.Services.AddSingleton<SqlServerRegistry>();
-
-            // Conditional registration: each engine's tool class is only loaded into the MCP
-            // server when its bundle is Enabled. Keeps the tool surface presented to the agent
-            // tightly scoped — e.g. a SQLite-only deployment doesn't advertise 60+ mssql/mysql/
-            // oracle tools the agent would never be allowed to call.
-            var sqlCfg = builder.Configuration.GetSection(SqlOptions.SectionName).Get<SqlOptions>() ?? new SqlOptions();
-            var mcpBuilder = builder.Services.AddMcpServer().WithHttpTransport();
-            if (sqlCfg.Mssql.Enabled)  mcpBuilder.WithTools<Tools.MssqlTools>();
-            if (sqlCfg.Mysql.Enabled)  mcpBuilder.WithTools<Tools.MysqlTools>();
-            if (sqlCfg.Sqlite.Enabled) mcpBuilder.WithTools<Tools.SqliteTools>();
-            if (sqlCfg.Oracle.Enabled) mcpBuilder.WithTools<Tools.OracleTools>();
-
-            var server = builder.Configuration.GetSection(ServerOptions.SectionName).Get<ServerOptions>() ?? new ServerOptions();
-            builder.WebHost.ConfigureKestrel(k =>
-            {
-                if (string.Equals(server.Host, "localhost", StringComparison.OrdinalIgnoreCase))
-                {
-                    k.ListenLocalhost(server.Port);
-                }
-                else if (IPAddress.TryParse(server.Host, out var ip))
-                {
-                    k.Listen(ip, server.Port);
-                }
-                else
-                {
-                    k.ListenAnyIP(server.Port);
-                }
-            });
-
-            var app = builder.Build();
-            app.UseSerilogRequestLogging();
-
-            AppDomain.CurrentDomain.UnhandledException += (_, e) =>
-                Log.Fatal(e.ExceptionObject as Exception, "Unhandled exception in AppDomain");
-            TaskScheduler.UnobservedTaskException += (_, e) =>
-            {
-                Log.Error(e.Exception, "Unobserved task exception");
-                e.SetObserved();
-            };
-
-            var reg = app.Services.GetRequiredService<SqlServerRegistry>();
-            LogStartup(
-                "SQLMCPSharp",
-                $"http://{server.Host}:{server.Port}{server.Path}",
-                "HTTP",
-                isService ? "WindowsService" : "Console",
-                contentRoot,
-                $"Read-only: {reg.IsReadOnly}",
-                $"Allow dangerous: {reg.AllowDangerous}",
-                $"MSSQL : {(reg.IsEnabled(SqlEngine.Mssql)  ? $"enabled ({reg.ListAliases(SqlEngine.Mssql).Count} server(s))"  : "disabled")}",
-                $"MySQL : {(reg.IsEnabled(SqlEngine.Mysql)  ? $"enabled ({reg.ListAliases(SqlEngine.Mysql).Count} server(s))"  : "disabled")}",
-                $"SQLite: {(reg.IsEnabled(SqlEngine.Sqlite) ? $"enabled ({reg.ListAliases(SqlEngine.Sqlite).Count} server(s))" : "disabled")}",
-                $"Oracle: {(reg.IsEnabled(SqlEngine.Oracle) ? $"enabled ({reg.ListAliases(SqlEngine.Oracle).Count} server(s))" : "disabled")}");
-
-            app.UseMiddleware<McpPasswordMiddleware>();
-            app.MapFavicon();
-            app.MapGet("/healthz", () => new
-            {
-                status = "ok",
-                server = "SQLMCPSharp",
-                path = server.Path,
-                readOnly = reg.IsReadOnly,
-                engines = new
-                {
-                    mssql = new { enabled = reg.IsEnabled(SqlEngine.Mssql), count = reg.ListAliases(SqlEngine.Mssql).Count },
-                    mysql = new { enabled = reg.IsEnabled(SqlEngine.Mysql), count = reg.ListAliases(SqlEngine.Mysql).Count },
-                    sqlite = new { enabled = reg.IsEnabled(SqlEngine.Sqlite), count = reg.ListAliases(SqlEngine.Sqlite).Count },
-                    oracle = new { enabled = reg.IsEnabled(SqlEngine.Oracle), count = reg.ListAliases(SqlEngine.Oracle).Count },
-                },
-                timeUtc = DateTimeOffset.UtcNow,
-            });
-            app.MapMcp(server.Path);
-
-            app.Run();
-            return 0;
-        }
-        catch (Exception ex)
-        {
-            Log.Fatal(ex, "Server terminated unexpectedly");
-            return 1;
-        }
-        finally
-        {
-            Log.CloseAndFlush();
-        }
-    }
-
-    private static void LogStartup(string serviceName, string endpoint, string transport, string mode, string contentRoot, params string[] details)
-    {
-        var startupLog = Log.ForContext("SourceContext", serviceName + ".Startup");
-        startupLog.Information("{ServiceName} startup", serviceName);
-        startupLog.Information("  Endpoint: {Endpoint}", endpoint);
-        startupLog.Information("  Transport: {Transport}", transport);
-        startupLog.Information("  Mode: {Mode}", mode);
-        foreach (var detail in details) startupLog.Information("  {Detail}", detail);
-        startupLog.Information("  Content root: {ContentRoot}", contentRoot);
-    }
-
-    private static string GetContentRoot() =>
-        Path.GetDirectoryName(Environment.ProcessPath) ?? AppContext.BaseDirectory;
-
-    private static string ResolveConfigFile(string contentRoot, string fileName)
-    {
-        if (File.Exists(Path.Combine(contentRoot, fileName))) return fileName;
-        try
-        {
-            var match = Directory.EnumerateFiles(contentRoot, "*", SearchOption.TopDirectoryOnly)
-                .FirstOrDefault(p => string.Equals(Path.GetFileName(p), fileName, StringComparison.OrdinalIgnoreCase));
-            return match is null ? fileName : Path.GetFileName(match);
-        }
-        catch (DirectoryNotFoundException) { return fileName; }
+        return await builder.Build().RunAsync().ConfigureAwait(false);
     }
 }
