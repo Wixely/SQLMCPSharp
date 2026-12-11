@@ -1,6 +1,8 @@
 {
   "Sql": {
     "ReadOnly": true,
+    "AllowDestructive": false,
+    "// AllowDangerous": "Superseded by AllowDestructive. Still honoured; remove once migrated.",
     "AllowDangerous": false,
     "CommandTimeoutSeconds": 30,
     "MaxRows": 10000,

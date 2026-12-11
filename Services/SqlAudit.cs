@@ -5,9 +5,8 @@ namespace SQLMCPSharp.Services;
 
 /// <summary>
 /// Audit logging for every mutating SQL operation. Wraps Serilog with a fixed
-/// <c>SourceContext = "SqlAudit"</c> so operators can route audit lines to a separate
-/// file sink via a Serilog filter (see README, "Audit log routing"). When no separate
-/// sink is configured, audit lines still appear in the main log with the SqlAudit context.
+/// <c>SourceContext = "SqlAudit"</c>, so audit lines can be picked out of the main log
+/// (see README, "Audit log routing").
 ///
 /// Every tool that mutates state (<c>*_execute</c>, <c>*_alter_*</c>, <c>*_create_*</c>,
 /// <c>*_drop_*</c>, <c>*_grant</c>, <c>*_revoke</c>, <c>*_backup_*</c>, <c>*_vacuum</c>)
@@ -15,7 +14,9 @@ namespace SQLMCPSharp.Services;
 /// </summary>
 public static class SqlAudit
 {
-    private static readonly ILogger Logger = Log.ForContext("SourceContext", "SqlAudit");
+    // Resolved per call, not captured once: a static field initialised before the host replaces
+    // Log.Logger would stay bound to the bootstrap logger.
+    private static ILogger Logger => Log.ForContext("SourceContext", "SqlAudit");
 
     /// <summary>
     /// Run the body under a stopwatch and emit a single audit line on completion. The

@@ -1,5 +1,5 @@
 using System.ComponentModel;
-using System.Text.Json;
+using DnaX.MCPFab;
 using Microsoft.Data.Sqlite;
 using ModelContextProtocol.Server;
 using SQLMCPSharp.Services;
@@ -11,16 +11,7 @@ public sealed class SqliteTools
 {
     [McpServerTool(Name = "sqlite_list_servers"),
      Description("**CALL FIRST** when you don't already know the SQLite aliases. Returns every configured connection's alias + description + the default alias picked when a tool's `alias` argument is omitted. Each alias is the handle every other sqlite_* tool accepts.")]
-    public static string ListServers(SqlServerRegistry reg)
-    {
-        reg.RequireEnabled(SqlEngine.Sqlite);
-        var aliases = reg.ListAliases(SqlEngine.Sqlite);
-        return JsonSerializer.Serialize(new
-        {
-            defaultAlias = reg.DefaultAlias(SqlEngine.Sqlite),
-            servers = aliases.Values.Select(s => new { alias = s.Alias, description = s.Description }),
-        }, JsonOpts.Default);
-    }
+    public static string ListServers(SqlServerRegistry reg) => SqlJson.Servers(reg, SqlEngine.Sqlite);
 
     [McpServerTool(Name = "sqlite_list_tables"),
      Description("List tables (and optionally views/indexes/triggers) in a SQLite database.")]
@@ -37,7 +28,7 @@ public sealed class SqliteTools
         var quoted = string.Join(", ", kinds.Select(k => $"'{k}'"));
         var sql = $"SELECT type, name, tbl_name FROM sqlite_master WHERE type IN ({quoted}) AND name NOT LIKE 'sqlite_%' ORDER BY type, name";
         var result = await SqlRunner.QueryAsync(conn, sql, reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, kinds, count = result.RowCount, rows = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("kinds", SqlJson.Strings(kinds)).Set("count", result.RowCount).Set("rows", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "sqlite_describe_table"),
@@ -53,7 +44,13 @@ public sealed class SqliteTools
         var columns = await SqlRunner.QueryAsync(conn, $"PRAGMA table_info('{safe}')", reg.Options, ct).ConfigureAwait(false);
         var indexes = await SqlRunner.QueryAsync(conn, $"PRAGMA index_list('{safe}')", reg.Options, ct).ConfigureAwait(false);
         var fks = await SqlRunner.QueryAsync(conn, $"PRAGMA foreign_key_list('{safe}')", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, table, columns = columns.Rows, indexes = indexes.Rows, foreignKeys = fks.Rows }, JsonOpts.Default);
+        return McpJson.Object()
+            .Set("alias", alias)
+            .Set("table", table)
+            .Set("columns", SqlJson.Rows(columns.Rows))
+            .Set("indexes", SqlJson.Rows(indexes.Rows))
+            .Set("foreignKeys", SqlJson.Rows(fks.Rows))
+            .ToJsonString();
     }
 
     [McpServerTool(Name = "sqlite_query"),
@@ -66,11 +63,7 @@ public sealed class SqliteTools
     {
         await using var conn = (SqliteConnection)await reg.OpenAsync(SqlEngine.Sqlite, alias, ct).ConfigureAwait(false);
         var result = await SqlRunner.QueryAsync(conn, sql, reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new
-        {
-            alias, columns = result.Columns, types = result.ColumnTypes, rowCount = result.RowCount,
-            truncated = result.Truncated, cellsTruncated = result.CellsTruncated, rows = result.Rows,
-        }, JsonOpts.Default);
+        return SqlJson.Query(alias, result);
     }
 
     [McpServerTool(Name = "sqlite_execute"),
@@ -84,7 +77,7 @@ public sealed class SqliteTools
         reg.RequireWritable("sqlite_execute");
         await using var conn = (SqliteConnection)await reg.OpenAsync(SqlEngine.Sqlite, alias, ct).ConfigureAwait(false);
         var rows = await SqlRunner.ExecuteAsync(conn, sql, reg.Options, ct, "sqlite", alias, "sqlite_execute").ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, rowsAffected = rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("rowsAffected", rows).ToJsonString();
     }
 
     [McpServerTool(Name = "sqlite_search_objects"),
@@ -100,7 +93,7 @@ public sealed class SqliteTools
         var result = await SqlRunner.QueryAsync(conn,
             $"SELECT type, name, tbl_name FROM sqlite_master WHERE name LIKE '{pattern}' COLLATE NOCASE AND name NOT LIKE 'sqlite_%' ORDER BY type, name",
             reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, query, count = result.RowCount, rows = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("query", query).Set("count", result.RowCount).Set("rows", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "sqlite_get_definition"),
@@ -114,7 +107,7 @@ public sealed class SqliteTools
         await using var conn = (SqliteConnection)await reg.OpenAsync(SqlEngine.Sqlite, alias, ct).ConfigureAwait(false);
         var safe = name.Replace("'", "''");
         var rows = await SqlRunner.QueryAsync(conn, $"SELECT type, name, sql FROM sqlite_master WHERE name = '{safe}'", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, name, found = rows.RowCount, rows = rows.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("name", name).Set("found", rows.RowCount).Set("rows", SqlJson.Rows(rows.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "sqlite_vacuum"),
@@ -127,7 +120,7 @@ public sealed class SqliteTools
         reg.RequireWritable("sqlite_vacuum");
         await using var conn = (SqliteConnection)await reg.OpenAsync(SqlEngine.Sqlite, alias, ct).ConfigureAwait(false);
         await SqlRunner.ExecuteAsync(conn, "VACUUM", reg.Options, ct, "sqlite", alias, "sqlite_vacuum").ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, vacuumed = true }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("vacuumed", true).ToJsonString();
     }
 
     // ───────────────────────────── diagnostics ─────────────────────────────
@@ -145,12 +138,12 @@ public sealed class SqliteTools
             await using var conn = (SqliteConnection)await reg.OpenAsync(SqlEngine.Sqlite, alias, ct).ConfigureAwait(false);
             await SqlRunner.QueryAsync(conn, "SELECT 1", reg.Options, ct).ConfigureAwait(false);
             sw.Stop();
-            return JsonSerializer.Serialize(new { alias, ok = true, elapsedMs = sw.ElapsedMilliseconds }, JsonOpts.Default);
+            return SqlJson.Connection(alias, ok: true, sw.ElapsedMilliseconds);
         }
         catch (Exception ex)
         {
             sw.Stop();
-            return JsonSerializer.Serialize(new { alias, ok = false, elapsedMs = sw.ElapsedMilliseconds, error = ex.Message }, JsonOpts.Default);
+            return SqlJson.Connection(alias, ok: false, sw.ElapsedMilliseconds, ex.Message);
         }
     }
 
@@ -164,7 +157,7 @@ public sealed class SqliteTools
         await using var conn = (SqliteConnection)await reg.OpenAsync(SqlEngine.Sqlite, alias, ct).ConfigureAwait(false);
         var version = (await SqlRunner.SelectStringsAsync(conn, "SELECT sqlite_version()", reg.Options, ct).ConfigureAwait(false)).FirstOrDefault();
         var dbs = await SqlRunner.QueryAsync(conn, "PRAGMA database_list", reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, sqliteVersion = version, attachedDatabases = dbs.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("sqliteVersion", version).Set("attachedDatabases", SqlJson.Rows(dbs.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "sqlite_explain"),
@@ -177,7 +170,7 @@ public sealed class SqliteTools
     {
         await using var conn = (SqliteConnection)await reg.OpenAsync(SqlEngine.Sqlite, alias, ct).ConfigureAwait(false);
         var result = await SqlRunner.QueryAsync(conn, "EXPLAIN QUERY PLAN " + sql, reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new { alias, plan = result.Rows }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("plan", SqlJson.Rows(result.Rows)).ToJsonString();
     }
 
     [McpServerTool(Name = "sqlite_query_with_params"),
@@ -191,11 +184,7 @@ public sealed class SqliteTools
     {
         await using var conn = (SqliteConnection)await reg.OpenAsync(SqlEngine.Sqlite, alias, ct).ConfigureAwait(false);
         var result = await SqlRunner.QueryWithParamsAsync(conn, sql, parameters, reg.Options, ct).ConfigureAwait(false);
-        return JsonSerializer.Serialize(new
-        {
-            alias, columns = result.Columns, types = result.ColumnTypes, rowCount = result.RowCount,
-            truncated = result.Truncated, cellsTruncated = result.CellsTruncated, rows = result.Rows,
-        }, JsonOpts.Default);
+        return SqlJson.Query(alias, result);
     }
 
     // SQLite is in-process / single-writer — no sessions or blocking. Diagnostics for those
@@ -226,6 +215,6 @@ public sealed class SqliteTools
             SqlAudit.Record("sqlite", alias, "sqlite_backup", $"BACKUP -> {targetPath}", rowsAffected: null, sw.ElapsedMilliseconds, success: false, error: ex.Message);
             throw;
         }
-        return JsonSerializer.Serialize(new { alias, targetPath }, JsonOpts.Default);
+        return McpJson.Object().Set("alias", alias).Set("targetPath", targetPath).ToJsonString();
     }
 }

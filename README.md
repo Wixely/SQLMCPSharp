@@ -118,7 +118,7 @@ in `SQLMCPSharp.json`:
 - **`mssql_create_user`**: `ALTER ANY USER` (or `db_accessadmin`) on the target database.
 - **`mssql_grant` / `mssql_revoke`**: `WITH GRANT OPTION` on the object, or `db_securityadmin` role membership.
 - **`mssql_backup_database`**: `db_backupoperator` on the source database, and the SQL Server service account needs write access to `toPath`.
-- **`mssql_drop_object`** (doubly-gated): same `ALTER` rights as the corresponding `_alter_*` tool — but only fires when both `Sql:ReadOnly=false` and `Sql:AllowDangerous=true`.
+- **`mssql_drop_object`** (doubly-gated): same `ALTER` rights as the corresponding `_alter_*` tool — but only fires when both `Sql:ReadOnly=false` and `Sql:AllowDestructive=true`.
 
 After saving the config, restart the server. `/healthz` should flip MSSQL to
 `enabled:true, count:<N>`, and `mssql_list_servers` will return every alias.
@@ -131,7 +131,8 @@ After saving the config, restart the server. `/healthz` should flip MSSQL to
 | Section / key | Purpose |
 | --- | --- |
 | `Sql.ReadOnly` | Master safety: block every write/DDL/grant tool. **Default true.** |
-| `Sql.AllowDangerous` | Second gate for destructive drops. **Default false.** |
+| `Sql.AllowDestructive` | Second gate for destructive drops. **Default false.** |
+| `Sql.AllowDangerous` | Superseded by `AllowDestructive`. Still honoured when `true`, with a startup warning. |
 | `Sql.CommandTimeoutSeconds` | Per-statement timeout. Default 30. |
 | `Sql.MaxRows` | Cap rows returned by `*_query`. Default 1000. |
 | `Sql.MaxCellChars` | Truncate single cells past this length. Default 8000. |
@@ -139,18 +140,23 @@ After saving the config, restart the server. `/healthz` should flip MSSQL to
 | `Sql.<Engine>.DefaultAlias` | Which alias is used when a tool omits `alias`. |
 | `Sql.<Engine>.Servers` | Array of `{ Alias, ConnectionString, Description }`. |
 | `Server.Host` / `Port` / `Path` | HTTP listener. Default `localhost:5712/mcp`. |
-| `Server.Password` | Optional MCP endpoint password. Blank = open. |
+| `Server.Password` | MCP endpoint password, accepted as `Authorization: Bearer`, HTTP Basic, or `X-MCP-Password`. Blank = open, which is only allowed on loopback: binding `Server.Host` beyond it requires a password of at least 24 characters, or the server refuses to start. |
 
 ## Endpoints
 
-- `GET /healthz` — readiness + per-engine status
+- `GET /healthz` — readiness + per-engine status (anonymous)
 - MCP HTTP transport at `Server.Path` (default `/mcp`)
+
+A tool that fails returns a JSON error envelope (`{"ok":false,"code":…,"error":…}`) rather
+than a bare "An error occurred". Database errors carry the engine's own message — e.g.
+`Invalid object name 'dbo.Userz'` — under `"code":"sql_error"`, so an agent can correct
+its statement.
 
 ## Safety posture
 
 - `Sql:ReadOnly=true` blocks every `*_execute`, `*_alter_*`, `*_create_*`, `*_grant`,
   `*_revoke`, `*_backup_*`, `*_drop_*`, `*_vacuum` tool.
-- `Sql:AllowDangerous=false` (default) additionally blocks `mssql_drop_object` even when
+- `Sql:AllowDestructive=false` (default) additionally blocks `mssql_drop_object` even when
   `ReadOnly=false`.
 - Each engine is disabled by default — only the engines you turn on register tools that work.
 
@@ -184,47 +190,21 @@ SQL audit: engine=mssql alias=UserDatabase op=mssql_alter_view success=true rows
            elapsedMs=42 error= sql=CREATE OR ALTER VIEW [dbo].[ActiveUsers] AS …
 ```
 
-The line is tagged `SourceContext = "SqlAudit"`. By default it flows into the main
-`logs/sqlmcp-*.log` file alongside every other Serilog message — `grep "SQL audit"` is
-the path of least resistance.
+The line is tagged `SourceContext = "SqlAudit"` and flows into the main
+`logs/sqlmcp-*.log` file alongside every other log message — `grep "SQL audit"` finds them.
 
-To route audit lines to a **separate file**, add the `Serilog.Expressions` package to the
-deployment and extend `Serilog.WriteTo`:
-
-```jsonc
-{
-  "Name": "Logger",
-  "Args": {
-    "configureLogger": {
-      "Filter": [
-        { "Name": "ByIncludingOnly", "Args": { "expression": "SourceContext = 'SqlAudit'" } }
-      ],
-      "WriteTo": [
-        { "Name": "File", "Args": {
-            "path": "logs/sqlmcp-audit-.log",
-            "rollingInterval": "Day",
-            "retainedFileCountLimit": 365,
-            "shared": true,
-            "outputTemplate": "{Timestamp:yyyy-MM-dd HH:mm:ss.fff zzz} {Message:lj}{NewLine}"
-        }}
-      ]
-    }
-  }
-}
-```
-
-Pairs nicely with a long `retainedFileCountLimit` on the audit file (operators usually
-want years of mutation history, not days) and a tighter retention on the bulk app log.
-
-If you don't want the audit log polluting the regular file, layer a `ByExcluding` filter
-on the existing `File` sink:
-`"Filter": [{ "Name": "ByExcluding", "Args": { "expression": "SourceContext = 'SqlAudit'" }}]`.
+Logging is configured in code by DnaX.MCPFab, not from `Serilog.WriteTo`, so a
+`Serilog.Expressions` filter routing these lines to a separate file is no longer read. It
+could not have worked in a released build anyway: the single-file executable has no way to
+load a package added to the deployment afterwards. The keys that are honoured are
+`Serilog:MinimumLevel` (with `Override`), `Serilog:Console:Enabled`, and
+`Serilog:File:Enabled` / `Path` / `RetainedFileCountLimit` / `FileSizeLimitBytes`.
 
 ## A note on injection
 
 The tools accept SQL strings from the agent and run them. SQL injection isn't a concern
 in the traditional sense (the "user" *is* the SQL author), but accidental DROPs / GRANTs
-absolutely are — that's what `Sql:ReadOnly` and `Sql:AllowDangerous` guard against.
+absolutely are — that's what `Sql:ReadOnly` and `Sql:AllowDestructive` guard against.
 Object-name parameters (e.g. `mssql_alter_view name="dbo.MyView"`) are escaped before
 being interpolated into DDL, but agents should still pass them as you'd type them yourself,
 not as concatenated user input.

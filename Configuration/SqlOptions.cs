@@ -1,10 +1,11 @@
+using DnaX.MCPFab;
+
 namespace SQLMCPSharp.Configuration;
 
 /// <summary>
 /// Top-level SQLMCPSharp config. One <see cref="EngineBundle"/> per supported DB engine.
-/// Setting <c>Enabled=true</c> on a bundle unlocks its <c>&lt;engine&gt;_*</c> tools at runtime
-/// (the tools are always registered with the MCP server; invocations throw a clear error
-/// when the engine is disabled).
+/// Setting <c>Enabled=true</c> on a bundle registers its <c>&lt;engine&gt;_*</c> tools with the
+/// MCP server at startup; a disabled engine's tools are not advertised at all.
 ///
 /// Each bundle can hold many connection entries with optional aliases. The alias is the
 /// stable handle the agent uses to pick a target — e.g. <c>mssql_query(alias="UserDatabase", sql=...)</c>.
@@ -25,7 +26,8 @@ public sealed class SqlOptions
     /// Even with ReadOnly=false, tools that drop databases / users / objects are gated behind
     /// this second switch. Default false — drops require an explicit opt-in.
     /// </summary>
-    public bool AllowDangerous { get; set; } = false;
+    /// <remarks>Canonical MCPFab name; supersedes <c>AllowDangerous</c>.</remarks>
+    public bool AllowDestructive { get; set; }
 
     /// <summary>Per-query timeout in seconds. Applied via <c>DbCommand.CommandTimeout</c>.</summary>
     public int CommandTimeoutSeconds { get; set; } = 30;
@@ -40,11 +42,38 @@ public sealed class SqlOptions
     public EngineBundle Mysql { get; set; } = new();
     public EngineBundle Sqlite { get; set; } = new();
     public EngineBundle Oracle { get; set; } = new();
+
+    // --- Superseded keys -----------------------------------------------------------------
+    // Still bound, still shipped in SQLMCPSharp.json, and still honoured. They cannot simply
+    // be deleted: MCPHub's config merge takes object keys from the NEW shipped default, so a key
+    // absent from it is dropped from the user's file on update. Removing this before a release
+    // that ships both would silently discard an operator's explicit safety setting.
+
+    /// <summary>Superseded by <see cref="AllowDestructive"/>. Honoured when set to true.</summary>
+    public bool? AllowDangerous { get; set; }
+
+    /// <summary>
+    /// Folds superseded keys into their canonical properties, returning a message for each so the
+    /// operator is told at startup rather than discovering it when a gate behaves unexpectedly.
+    /// </summary>
+    public IReadOnlyList<string> ApplySupersededKeys()
+    {
+        List<string> notices = [];
+
+        // Stricter wins: a legacy true must not be silently downgraded by a canonical default.
+        if (AllowDangerous is true && !AllowDestructive)
+        {
+            AllowDestructive = true;
+            notices.Add("Sql:AllowDangerous is superseded by Sql:AllowDestructive. The old key was honoured; move your setting across.");
+        }
+
+        return notices;
+    }
 }
 
 public sealed class EngineBundle
 {
-    /// <summary>Master enable for this engine. When false, every <c>&lt;engine&gt;_*</c> tool refuses with a clear error.</summary>
+    /// <summary>Master enable for this engine. When false, its <c>&lt;engine&gt;_*</c> tools are not registered.</summary>
     public bool Enabled { get; set; } = false;
 
     /// <summary>
@@ -57,32 +86,13 @@ public sealed class EngineBundle
     public List<SqlServerEntry> Servers { get; set; } = new();
 }
 
-public sealed class SqlServerEntry
+/// <summary>One configured connection.</summary>
+/// <remarks>
+/// <c>Alias</c>, <c>Description</c> and <c>Enabled</c> come from <see cref="McpFabTargetEntry"/>,
+/// which is the registry shape five servers had each written separately.
+/// </remarks>
+public sealed class SqlServerEntry : McpFabTargetEntry
 {
-    /// <summary>
-    /// Stable handle the agent uses to pick this connection. When omitted, the server
-    /// generates one at load time (<c>&lt;engine&gt;-N</c>).
-    /// </summary>
-    public string Alias { get; set; } = "";
-
     /// <summary>Provider-specific connection string (e.g. <c>Server=…;Database=…;Trusted_Connection=true;</c> for MSSQL).</summary>
     public string ConnectionString { get; set; } = "";
-
-    /// <summary>Free-text description shown by <c>&lt;engine&gt;_list_servers</c>. Optional.</summary>
-    public string Description { get; set; } = "";
-}
-
-public sealed class ServerOptions
-{
-    public const string SectionName = "Server";
-
-    public string Host { get; set; } = "localhost";
-    public int Port { get; set; } = 5712;
-    public string Path { get; set; } = "/mcp";
-
-    /// <summary>Service name when running as a Windows Service.</summary>
-    public string WindowsServiceName { get; set; } = "SQLMCPSharp";
-
-    /// <summary>Optional MCP endpoint password. Blank disables MCP password auth.</summary>
-    public string Password { get; set; } = string.Empty;
 }
